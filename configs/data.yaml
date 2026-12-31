@@ -1,0 +1,24 @@
+years: {start: 1981, end: 2022}
+splits:
+  train: [1981, 2010]
+  val: [2011, 2015]
+  test: [2016, 2022]
+months: [6, 7, 8, 9]
+era5:
+  url: gs://weatherbench2/datasets/era5/1959-2023_01_10-6h-240x121_equiangular_with_poles_conservative.zarr
+  variables:
+    - total_precipitation_6hr
+    - total_column_water_vapour
+    - integrated_vapor_transport
+    - total_column_water   # MVIMD (and dewpoint) are all-NaN in the WB2 6h store (D005)
+    - mean_sea_level_pressure
+    - 10m_u_component_of_wind
+    - 10m_v_component_of_wind
+    - 2m_temperature
+static:
+  url: gs://weatherbench2/datasets/era5/1959-2023_01_10-wb13-6h-1440x721_with_derived_variables.zarr
+  variables: [geopotential_at_surface, standard_deviation_of_orography, land_sea_mask]
+paths:
+  imd: data/imd_jjas.zarr
+  era5: data/era5_jjas.zarr
+  static: data/static.npz

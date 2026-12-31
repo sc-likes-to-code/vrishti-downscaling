@@ -1,0 +1,35 @@
+name: diffusion
+seed: 42
+unet_checkpoint: checkpoints/unet/best_ema_fp16.pt   # frozen Stage 1 mu(x)
+model:
+  ctx_ch: 64
+  emb_dim: 256
+  chans: [64, 128, 256, 256]
+  n_res: 2
+  attn_levels: [3]
+  dropout: 0.1
+edm:
+  p_mean: -1.2
+  p_std: 1.2
+  sigma_min: 0.002
+  sigma_max: 20.0        # 80 (image default) inflates 18-step sample spread by 5.1%; 20 -> 3.0% (D013)
+  steps: 18               # Heun steps at sampling
+train:
+  batch_size: 8           # micro-batch (D012 memory measurements)
+  accum: 2                # effective batch 16
+  total_steps: 60000      # optimiser steps
+  lr: 2.0e-4
+  weight_decay: 1.0e-4
+  warmup_steps: 1000
+  ema_decay: 0.999
+  grad_clip: 1.0
+  bf16: true
+  eval_every: 5000        # optimiser steps
+  save_every: 1000        # resumable checkpoint (last.pt) interval
+  eval_members: 8
+  eval_day_stride: 5      # every 5th validation day (122 days) for model selection
+  patience_evals: 4       # stop if val CRPS has not improved for this many evaluations
+  max_minutes: 600        # safety stop per invocation; the run is resumable
+inference:                # frozen before the test run (D017): default deterministic Heun sampler, as in edm above
+  primary: {}             # steps 18, sigma_max 20, no churn
+  secondary: {steps: 18, s_churn: 40, s_tmin: 0.05, s_tmax: 10, s_noise: 1.22}   # pre-declared comparison only

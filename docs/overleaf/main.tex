@@ -1,0 +1,400 @@
+% Vrishti technical report. Overleaf: New Project > Upload Project > choose the zip.
+% Compiler: pdfLaTeX (Overleaf's default). Main file: main.tex
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{textcomp}
+\usepackage{lmodern}
+\usepackage[british]{babel}
+\usepackage{microtype}
+\usepackage[margin=21mm]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage[table]{xcolor}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage[font=small,labelfont=bf,skip=5pt]{caption}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{vblue}{HTML}{257DE0}
+\definecolor{boxblue}{HTML}{EAF2FD}
+\definecolor{boxgrey}{HTML}{F3F6FA}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt plus 1pt minus 1pt}
+\setlist{nosep,itemsep=2pt,topsep=2pt,leftmargin=1.4em}
+\emergencystretch=1.5em
+% let figures and tables sit closer to the text that mentions them
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\bottomfraction}{0.8}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.8}
+
+\hypersetup{pdftitle={Vrishti: Diffusion Ensembles for Downscaling Indian Monsoon Rainfall},
+            pdfauthor={Shourjya Chakraborty}}
+
+\title{\textbf{Vrishti: Diffusion Ensembles for Downscaling\\ Indian Monsoon Rainfall on a Laptop GPU}}
+\author{Shourjya Chakraborty\\[2pt] \small Technical report}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+Global weather analyses describe monsoon rain too coarsely for most local uses, and give one answer with no sense of how wrong it might be. Vrishti turns 1.5\textdegree{} ERA5 fields into 16 possible daily rainfall maps of India at 0.25\textdegree{} (about 28~km), for June to September. A U-Net makes a first guess, and a diffusion model adds random corrections that represent what the U-Net cannot know. Both were trained on 1981--2010 on one NVIDIA RTX 4060 8GB GPU, in a laptop. We fixed four success targets before training. A first version passed three of them on 2016--2022, failing because its ensemble was too narrow. We then compared it with a version trained on the fourth root of rainfall, on 2023--2025, under rules fixed before any forecast for those years was made. \textbf{That version passed all four targets:} its CRPS of 3.82~mm/day is 28\% below a climatological ensemble, its spread--skill ratio is 0.83, and its heavy-rain probabilities improve on climatology by 21\%. It is still too dry by 1.0~mm/day, underestimates the wettest days, and is weaker than simple quantile mapping at placing heavy rain exactly.
+\end{abstract}
+
+\section{Introduction}
+
+The summer monsoon brings most of India's annual rain, and its damage is often local: a flooded district, a landslide on one hillside. Global reanalyses such as ERA5~\cite{hersbach2020} cover every day since 1940 but smooth over such detail. At the 1.5\textdegree{} resolution used here, one grid cell is about 165~km across, and parts of the steep Western Ghats receive over 10~mm/day more rain than ERA5 shows. Downscaling methods try to recover the missing detail.
+
+The detail cannot be recovered uniquely: many fine rainfall maps are consistent with one coarse one. A model trained to minimise average error blurs the possibilities together, which weakens heavy rain. A generative model can instead draw several sharp, plausible maps, and the differences between them should show how uncertain the answer is. That is useful only if the spread is honest: when the model says 30\%, the event should happen about 30\% of the time.
+
+This report asks how well that works for the monsoon under a tight budget. It makes three contributions:
+
+\begin{itemize}
+  \item \textbf{An ensemble downscaler for Indian monsoon rainfall} that needs only ERA5 fields and geography, and no rain observations, when it runs.
+  \item \textbf{A strict evaluation} against gauge-based observations, with targets and selection rules fixed in advance and two separate unseen test periods.
+  \item \textbf{A low-cost recipe:} the final model trained in under four hours on one NVIDIA RTX 4060 8GB GPU, and the whole project fits in 5~GB of disk.
+\end{itemize}
+
+Vrishti works after the fact, on reanalysis data. \textbf{It is not a weather forecast and must not be used for warnings.}
+
+\section{Related work}
+
+\textbf{Downscaling over India.} Earlier studies used convolutional networks and GANs to sharpen Indian rainfall~\cite{kumar2021,kumar2022}; these give a single map. Quantile mapping against observations is the usual statistical approach~\cite{mishra2020} and our main non-neural baseline. The closest recent work, PrecipCorrDiff~\cite{kumar2026}, also applies diffusion to data from the India Meteorological Department (IMD), but it starts from IMD's own 0.25\textdegree{} observations and refines them to 0.0625\textdegree{}. Vrishti starts from ERA5 and never sees the observed rain, so the scores are not comparable. A recent preprint~\cite{rs2026} compares diffusion with flow matching over India, using a coarsened version of its own target as input rather than a reanalysis with errors of its own.
+
+\textbf{Diffusion downscaling.} CorrDiff~\cite{mardani2025} introduced the two-stage design used here: a regression network followed by a diffusion model of its errors. We use the EDM formulation of diffusion~\cite{karras2022}. Related work has applied diffusion to the bias correction and downscaling of climate-model rainfall~\cite{aich2024}.
+
+\section{Data}
+
+\begin{table}[htbp]
+\centering
+\caption{Data used, all for June--September (JJAS).}
+\label{tab:1}
+\small
+\begin{tabularx}{\linewidth}{@{}llX@{}}
+\toprule
+\textbf{Role} & \textbf{Source} & \textbf{Details} \\
+\midrule
+Target & IMD gridded daily rainfall~\cite{pai2014} & 0.25\textdegree{}, gauge-based, 4,964 land cells; day ends 08:30 IST \\
+Input & ERA5~\cite{hersbach2020}, via WeatherBench 2~\cite{rasp2024} & 1.5\textdegree{}, $31 \times 31$ cells, eight variables at four 6-hourly times \\
+Input, 2023--2025 & ERA5, via ARCO-ERA5~\cite{carver2023} & The same variables, averaged from 0.25\textdegree{} to 1.5\textdegree{} \\
+Geography & ERA5 0.25\textdegree{} fields & Terrain height and variability, land--sea mask \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The eight variables are 6-hour precipitation, total column water vapour, total column water, integrated vapour transport, sea-level pressure, two 10~m wind components and 2~m temperature. The years are split into \textbf{training} (1981--2010), \textbf{validation} (2011--2015), \textbf{first test} (2016--2022, 854 days) and \textbf{second test} (2023--2025, 366 days). Normalisation statistics come from the training years only.
+
+\textbf{Matching the days.} IMD's rain day ends at 03~UTC, between two ERA5 steps. Of six 24-hour windows tested on the training years, the one ending at 06~UTC matched best (correlation 0.94 for the daily all-India average). Each IMD day is therefore paired with the ERA5 steps at 12 and 18~UTC the day before, and 00 and 06~UTC that day.
+
+\textbf{Second-test inputs.} The WeatherBench 2 copy of ERA5 ends in January 2023, so 2023--2025 come from another copy. Seven of the eight variables match the original to rounding error. The eighth, vapour transport, had to be approximated, with an error of about 7\% of its normal variation. On four validation days, swapping copies changed the predicted maps by 0.2--1.4~mm/day, against 8--22~mm/day between two random draws from the same model.
+
+\textbf{Rain is mostly zeros and extremes.} Over 1981--2022, 44\% of land cell-days are dry (below 0.1~mm), while 1.5\% reach 64.5~mm, IMD's threshold for heavy rain. The largest value, 979~mm, fell near Mawsynram on 17 June 2022.
+
+\section{Method}
+
+\begin{figure}[htbp]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+  font=\sffamily\small, >={Latex[length=2mm]},
+  io/.style={draw=black!40, fill=boxgrey, rounded corners=2pt, align=center, minimum height=1.15cm, minimum width=3.2cm},
+  net/.style={draw=vblue, thick, fill=boxblue, rounded corners=2pt, align=center, minimum height=1.15cm, minimum width=3.0cm}]
+  \node[io]  (era) at (0, 1.0)  {\textbf{ERA5 weather, 1.5\textdegree}\\[1pt]{\footnotesize 8 variables $\times$ 4 times}};
+  \node[io]  (geo) at (0,-1.0)  {\textbf{Geography, 0.25\textdegree}\\[1pt]{\footnotesize terrain, coast, day of year}};
+  \node[net] (unet) at (4.6,0)  {\textbf{U-Net}\\[1pt]{\footnotesize one smooth guess, $\mu$}};
+  \node[net] (dif) at (9.0,0)   {\textbf{Diffusion model}\\[1pt]{\footnotesize 16 random corrections, $r$}};
+  \node[io]  (out) at (13.4,0)  {\textbf{16 rainfall maps}\\[1pt]{\footnotesize 0.25\textdegree, mm/day}};
+  \draw[->] ([yshift=-2mm]era.east) -- ++(0.6,0) |- ([yshift=1.5mm]unet.west);
+  \draw[->] ([yshift=2mm]geo.east) -- ++(0.6,0) |- ([yshift=-1.5mm]unet.west);
+  \draw[->] (unet) -- (dif);
+  \draw[->] (dif) -- (out);
+  \draw[->] ([yshift=2mm]era.east) -| (dif.north);
+  \draw[->] ([yshift=-2mm]geo.east) -| (dif.south);
+\end{tikzpicture}}
+\caption{The two stages. Both networks see the weather and geography; the diffusion model also sees the U-Net's guess.}
+\label{fig:1}
+\end{figure}
+
+\subsection{Two stages}
+
+Let $x$ be the ERA5 and geography inputs and $y$ the transformed rainfall. We write
+
+\begin{equation}
+  y = \mu(x) + r
+\end{equation}
+\noindent where $\mu$ is a U-Net trained with mean squared error and then frozen, and $r$ is the residual. The diffusion model learns the distribution of $r$ given $x$ and $\mu(x)$. Drawing 16 residuals gives 16 maps. The U-Net handles the predictable part, so the diffusion model only has to describe what is uncertain.
+
+\subsection{Transforming the rain}
+
+Raw rainfall is too skewed to learn directly. The \textbf{old model} uses $\log(1 + \mathrm{rain})$ and the \textbf{final model} the fourth root of rain, which squeezes heavy rain less. Both are then standardised with training-year statistics. The two models are otherwise the same.
+
+\subsection{Networks and training}
+
+\textbf{U-Net} (25.2 million parameters). Residual blocks encode the $31 \times 31$ ERA5 fields, which are interpolated to the $136 \times 136$ output grid and combined with the geography. The main network has four levels (64--128--256--256 channels), with self-attention at the coarsest. The loss covers land cells only, and the weights with the best validation RMSE are kept (epoch 16).
+
+\textbf{Diffusion model} (27.4 million parameters). The same backbone, also given the noise level and the U-Net's guess, trained with the EDM denoising loss. The maximum noise level is 20 rather than the usual 80, because 80 inflated the spread of short sampling runs. The weights with the best validation CRPS are kept (step 5,000); longer training lowered the training loss but not the validation score.
+
+Both use AdamW (learning rate $2 \times 10^{-4}$), weight averaging and bfloat16, with all data held in GPU memory. On an NVIDIA RTX 4060 8GB GPU (laptop version), the final pair took 74 and 156 minutes to train, with a peak of 5.8~GiB of GPU memory. Maps are drawn with EDM's deterministic Heun sampler. At 18 steps, 16 maps for one day take about 7 seconds.
+
+\section{How it was evaluated}
+
+\subsection{Baselines}
+
+\begin{itemize}
+  \item \textbf{ERA5 bilinear:} ERA5 rainfall interpolated to 0.25\textdegree{}.
+  \item \textbf{BCSD:} ERA5 bilinear, then quantile mapping so that each cell's rain amounts match IMD's over the training years. (The original method also works on monthly data; this is the daily variant.)
+  \item \textbf{U-Net:} the first stage alone.
+  \item \textbf{Climatology:} the same calendar date in each of the 30 training years, as a 30-member ensemble.
+\end{itemize}
+
+\subsection{Scores}
+
+\begin{itemize}
+  \item \textbf{CRPS} (mm/day, lower is better) measures the error of the whole ensemble; for a single map it equals the mean absolute error. We use the fair version, whose average does not depend on ensemble size~\cite{ferro2014}.
+  \item \textbf{Spread--skill} compares the ensemble's spread with its actual error~\cite{fortin2014}. The ideal is 1; below 1 means overconfident. \textbf{Rank flatness} checks whether observations fall evenly among the members; 0 is ideal.
+  \item \textbf{Brier skill score (BSS)} measures heavy-rain probabilities against climatology. Above 0 is useful.
+  \item \textbf{Fine-scale power} is the $\log_{10}$ ratio of modelled to observed variability at wavelengths below 200~km; 0 is ideal.
+  \item \textbf{CSI} and the \textbf{fractions skill score (FSS)}~\cite{roberts2008} measure how well heavy rain is placed; higher is better. CSI treats an ensemble as predicting heavy rain where at least half its members do.
+\end{itemize}
+
+\subsection{Targets and rules, fixed in advance}
+
+\begin{table}[htbp]
+\centering
+\caption{Success targets, written down before any neural network was trained.}
+\label{tab:2}
+\small
+\begin{tabularx}{\linewidth}{@{}clX@{}}
+\toprule
+\textbf{\#} & \textbf{Target} & \textbf{Pass condition} \\
+\midrule
+1 & Accurate & CRPS below the U-Net and BCSD \\
+2 & Honest uncertainty & Spread--skill 0.8--1.2 and rank flatness $\le$ 0.25 \\
+3 & Useful for heavy rain & BSS at 64.5~mm/day above 0 and above the U-Net \\
+4 & Realistic detail & Fine-scale power within $\pm 0.15$ and closer to 0 than the U-Net \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{First test (2016--2022).} The old model was frozen, then scored once. The fourth-root version was trained later, as one of several experiments scored on validation only. It was never scored on 2016--2022, because switching models after seeing test results would have been selection on test data.
+
+\textbf{Second test (2023--2025).} The rules were committed to version control before any forecast for these years was made. The fourth-root model would replace the old one only if its CRPS was lower, with a 95\% bootstrap interval entirely below zero, and it passed at least as many targets. Where a target mentions the U-Net, each model had to beat both U-Nets.
+
+\section{Results}
+
+\subsection{First test, 2016--2022: three of four}
+
+The old model's CRPS was 3.89~mm/day, against 5.24 for climatology, 5.17 for its U-Net and 6.74 for BCSD. It passed targets 1, 3 and 4 but failed target 2: its spread--skill was 0.76, meaning its spread was about a quarter too small. Validation had predicted this. Adding noise during sampling could widen the spread, but it left unrealistic speckle in the maps: no such setting passed targets 2 and 4 together on validation, nor did the one tried on the test.
+
+\subsection{Second test, 2023--2025: four of four}
+
+\begin{table}[htbp]
+\centering
+\caption{Second test, 366 days. $\downarrow$ lower is better, $\uparrow$ higher is better; otherwise the ideal is in brackets. Ensembles have 16 members and 18 sampling steps unless stated. The U-Net is the final model's.}
+\label{tab:3}
+\small
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+ & \textbf{ERA5 bilinear} & \textbf{BCSD} & \textbf{U-Net} & \textbf{Old model} & \cellcolor{boxblue}\textbf{Final model} & \textbf{Final, 12 steps} \\
+\midrule
+CRPS, mm/day $\downarrow$ & 6.86 & 6.97 & 5.12 & 3.89 & \cellcolor{boxblue}3.82 & 3.81 \\
+RMSE, mm/day $\downarrow$ & 13.50 & 15.29 & 12.51 & 12.33 & \cellcolor{boxblue}12.20 & 12.21 \\
+Bias, mm/day (0) & $+0.75$ & $+1.01$ & $-3.01$ & $-1.63$ & \cellcolor{boxblue}$-1.02$ & $-0.87$ \\
+Spread--skill (1) & -- & -- & -- & 0.76 & \cellcolor{boxblue}0.83 & 0.88 \\
+Rank flatness (0) & -- & -- & -- & 0.12 & \cellcolor{boxblue}0.10 & 0.08 \\
+Heavy-rain BSS $\uparrow$ & $-0.04$ & $-0.40$ & $+0.08$ & $+0.20$ & \cellcolor{boxblue}$+0.21$ & $+0.21$ \\
+Heavy-rain CSI $\uparrow$ & 0.120 & 0.226 & 0.191 & 0.167 & \cellcolor{boxblue}0.194 & 0.194 \\
+Heavy-rain FSS, 28~km $\uparrow$ & 0.21 & 0.37 & 0.32 & 0.27 & \cellcolor{boxblue}0.28 & 0.28 \\
+Fine-scale power (0) & $-2.50$ & $-1.07$ & $-1.96$ & $-0.08$ & \cellcolor{boxblue}$-0.06$ & 0.00 \\
+99th percentile $\div$ observed (1) & 0.66 & 1.05 & 0.61 & 0.81 & \cellcolor{boxblue}0.88 & 0.91 \\
+\midrule
+\textbf{Targets passed} & -- & -- & -- & \textbf{3 of 4} & \cellcolor{boxblue}\textbf{4 of 4} & \textbf{4 of 4} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The final model passes all four targets, while the old one again fails calibration (Table~\ref{tab:3}). The final model's CRPS is lower by 0.067~mm/day (95\% interval 0.058--0.080), and lower in each of the three years, so the rule selects it. This gain is small, at 1.7\%. The larger gains are where the old model was weakest: the dry bias shrinks from 1.6 to 1.0~mm/day, and 99th-percentile rainfall rises from 81\% to 88\% of observed.
+
+The final model's CRPS is 25\% below its U-Net's and 45\% below BCSD's, but part of that comes simply from comparing an ensemble with single maps. The fairer comparison is with climatology, also an ensemble, whose CRPS is 5.33. The final model is 28\% better.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/report_examples.png}
+\caption{Two flood days from the second test, chosen for their impact. ERA5 is shown interpolated to 0.25\textdegree{}. The U-Net is smooth; the Vrishti members have realistic texture and differ from each other. In July 2023 (top) the heavy rain over the north is captured. In July 2024 (bottom) the extreme rain over northern Kerala is missed.}
+\label{fig:2}
+\end{figure}
+
+\subsection{Is the uncertainty honest?}
+
+Mostly. The final model's heavy-rain probabilities match the observed frequencies closely up to about 70\%, and are somewhat too high beyond that (Figure~\ref{fig:3}, right). The ensemble is still slightly too narrow and too dry: the observation is above all 16 members on 8.6\% of cell-days, against 5.9\% if perfectly calibrated (and 9.7\% for the old model).
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/report_calibration.png}
+\caption{Calibration on 2023--2025. Left and centre: a calibrated ensemble gives flat bars; a tall last bar means observations too often exceed every member. Right: points on the diagonal are reliable probabilities.}
+\label{fig:3}
+\end{figure}
+
+\subsection{Is the detail realistic?}
+
+Yes, on average. Below 200~km the final model's variability is close to IMD's, while the U-Net and interpolated ERA5 lose about 99\% of it (Figure~\ref{fig:4}, left). Having the right amount of detail does not mean it is in the right place, which Section~\ref{sec:simple} covers.
+
+One caution applies to target 4. Between the first and second tests this score fell by about 0.2 for the old model, its U-Net and BCSD, and also for climatology, which is made only of past observations. The change must therefore come largely from the new observations, through the weather or the gauge network. It is larger than the target's $\pm 0.15$, so a pass or fail here depends partly on which years are tested.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/report_detail.png}
+\caption{Second test. Left: rainfall variability at each scale. Right: high percentiles of rainfall relative to observed (1 = perfect).}
+\label{fig:4}
+\end{figure}
+
+\subsection{Where simple methods win}\label{sec:simple}
+
+\textbf{Placing heavy rain.} BCSD has a better heavy-rain CSI (0.226 against 0.194), and better heavy-rain FSS up to about 140~km (Figure~\ref{fig:5}). Vrishti leads only in the widest neighbourhood. Two effects contribute. First, BCSD predicts heavy rain more often, so it catches more events (40\% against 22\%) at the price of more false alarms (66\% against 37\% of its predictions). Second, FSS scores each map alone, which penalises an ensemble for spreading its members over several plausible locations.
+
+\textbf{Rain amounts.} BCSD's 99th percentile is about 5\% too high; Vrishti's is 12\% too low.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.82\linewidth]{figures/report_fss.png}
+\caption{Placement of rain in the second test, scored per map, with growing tolerance for position errors.}
+\label{fig:5}
+\end{figure}
+
+\subsection{Where is it too dry?}
+
+Averaged over the three seasons, Vrishti reproduces the broad pattern (spatial correlation 0.92) but is too dry in 74\% of cells, and by more than 2~mm/day in 22\%. The largest deficits are along the Western Ghats, the Himalayan foothills and the north-east (Figure~\ref{fig:6}), steep and wet terrain that ERA5 resolves poorly. In the north-east and the Himalaya gauges are also sparse, so part of the difference may be error in the observations.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/report_bias.png}
+\caption{Average JJAS rainfall, 2023--2025. Vrishti is the mean of the four members saved to disk.}
+\label{fig:6}
+\end{figure}
+
+\subsection{Two flood days}
+
+The days in Figure~\ref{fig:2} show the range of behaviour. The numbers are averages over a box around each event, for the four saved members.
+
+\begin{itemize}
+  \item \textbf{North India, 9 July 2023.} Observed 64~mm; members 53--75~mm. The event is well captured.
+  \item \textbf{Northern Kerala, 30 July 2024,} the day of the Wayanad landslides. Observed 92~mm; members 28--40~mm. The event is badly missed. Interpolated ERA5 has only 40~mm there, so the signal was already weak in the input.
+\end{itemize}
+
+Two events prove little, but the second is the failure that matters most: an ensemble can be calibrated on average and still be confidently wrong on the worst day.
+
+\section{What matters in the design}
+
+Table~\ref{tab:4} changes one part of the old model at a time, on the validation years.
+
+\begin{table}[htbp]
+\centering
+\caption{Ablations on validation, 2011--2015 (610 days, 16 members, 18 steps). One training run each.}
+\label{tab:4}
+\small
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Variant} & \textbf{CRPS} & \textbf{Change} & \textbf{Bias} & \textbf{Spread--skill} & \textbf{BSS} & \textbf{Fine-scale power} \\
+\midrule
+Old model (log) & 3.83 & -- & $-1.37$ & 0.75 & $+0.18$ & $+0.09$ \\
+No U-Net first guess & 4.02 & $+5.1$\% & $-1.81$ & 0.77 & $+0.11$ & $+0.08$ \\
+No terrain or coast fields & 3.82 & $-0.3$\% & $-1.36$ & 0.77 & $+0.18$ & $+0.11$ \\
+No vapour transport or column water & 3.85 & $+0.5$\% & $-0.86$ & 0.79 & $+0.17$ & $+0.13$ \\
+\rowcolor{boxblue} Fourth root (final model) & 3.78 & $-1.2$\% & $-0.78$ & 0.81 & $+0.18$ & $+0.10$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{The U-Net first guess matters most.} Generating rain directly, without it, raises CRPS by 5.1\%. The direct model was still improving when its training budget ended, so the gap may narrow with longer training.
+  \item \textbf{The fourth-root transform helps,} most of all with bias and spread. A likely reason is that it squeezes heavy rain less than the log does, so errors there cost more during training.
+  \item \textbf{Terrain and the extra moisture fields made no clear difference.} This does not show they are irrelevant: the grid is fixed, so the networks can learn geography from position, and other moisture inputs remain.
+\end{itemize}
+
+\textbf{Sampling steps.} Fewer steps give a wider, rougher ensemble. At 12 steps instead of 18, the final model still passes all four targets on the second test, with slightly better CRPS (3.81) and spread--skill (0.88), and runs a third faster. It is the recommended setting. The old model also passes all four at 12 steps, though narrowly (spread--skill 0.81). Part of this gain is numerical error that happens to offset overconfidence, not a better model.
+
+\textbf{Ensemble size.} Fair CRPS is flat from 2 to 32 members, as expected, so 16 is enough for scoring.
+
+\section{Limitations}
+
+\begin{itemize}
+  \item \textbf{The second test also chose the model.} Two models and two step counts were scored on 2023--2025, so the winner's scores are slightly optimistic. The candidates and rules were fixed beforehand, which limits this, but those years are no longer unseen.
+  \item \textbf{One training run per model.} The bootstrap interval reflects day-to-day variation, not the luck of one training run. Validation differences of about 1\% are not established.
+  \item \textbf{We set the targets ourselves.} They were fixed in advance, but they are not community standards.
+  \item \textbf{Tied to ERA5.} The model has learned ERA5's particular errors. It has not been tested on forecasts, climate projections, other seasons or other regions.
+  \item \textbf{Observations are imperfect.} IMD's grid interpolates between gauges, so it is itself too smooth where they are sparse.
+  \item \textbf{Few rivals.} We found no openly available ERA5-to-IMD ensemble to compare against, and BCSD is a simple baseline.
+\end{itemize}
+
+\section{Conclusion}
+
+A two-stage diffusion model trained on one laptop can turn coarse ERA5 fields into detailed and reasonably calibrated rainfall ensembles for the Indian monsoon. It passed all four targets on 2023--2025 and improved on climatology by 28\% in CRPS. Changing the rainfall transform, a small edit, improved calibration without the speckle that extra sampling noise caused.
+
+Extremes remain unsolved. The model is too dry, most of all on the wettest days and the steepest terrain, and it can miss a catastrophic event almost entirely. The clearest next steps are training that gives heavy rain more weight, finer ERA5 inputs over mountains, and repeated training runs to measure how stable these results are.
+
+\section*{Data and code availability}
+
+ERA5 is produced by the Copernicus Climate Change Service and distributed under CC BY 4.0. This report contains modified Copernicus Climate Change Service information; neither the European Commission nor ECMWF is responsible for any use of it. Rainfall observations are from the India Meteorological Department. Permission to share models trained on them has been requested, and release of the code and models awaits the reply. Run from a clean copy of the code on the same computer, all 37 validation scores checked, for the baselines and the old model, were reproduced exactly.
+
+\begin{thebibliography}{99}
+\small
+\setlength{\itemsep}{2pt}
+
+\bibitem{hersbach2020}
+Hersbach, H., et al. (2020). The ERA5 global reanalysis. \emph{Quarterly Journal of the Royal Meteorological Society}, 146, 1999--2049.
+
+\bibitem{kumar2021}
+Kumar, B., et al. (2021). Deep learning--based downscaling of summer monsoon rainfall data over Indian region. \emph{Theoretical and Applied Climatology}. \href{https://arxiv.org/abs/2011.11313}{arXiv:2011.11313}.
+
+\bibitem{kumar2022}
+Kumar, B., et al. (2022). On the modern deep learning approaches for precipitation downscaling. \href{https://arxiv.org/abs/2207.00808}{arXiv:2207.00808}.
+
+\bibitem{mishra2020}
+Mishra, V., Bhatia, U., \& Tiwari, A. D. (2020). Bias-corrected climate projections for South Asia from Coupled Model Intercomparison Project-6. \emph{Scientific Data}, 7, 338.
+
+\bibitem{kumar2026}
+Kumar et al. (2026). PrecipCorrDiff: A deep learning framework for generating 0.0625\textdegree{} high-resolution IMD gridded precipitation data. \href{https://arxiv.org/abs/2610.19994}{arXiv:2610.19994}.
+
+\bibitem{rs2026}
+Diffusion and flow matching for precipitation downscaling over India: a benchmark against statistical and deterministic methods (2026). Research Square preprint \href{https://www.researchsquare.com/article/rs-10772032/v1}{rs-10772032}, not peer-reviewed.
+
+\bibitem{mardani2025}
+Mardani, M., et al. (2025). Residual corrective diffusion modeling for km-scale atmospheric downscaling. \emph{Communications Earth \& Environment}, 6. \href{https://arxiv.org/abs/2309.15214}{arXiv:2309.15214}.
+
+\bibitem{karras2022}
+Karras, T., Aittala, M., Aila, T., \& Laine, S. (2022). Elucidating the design space of diffusion-based generative models. \emph{NeurIPS}. \href{https://arxiv.org/abs/2206.00364}{arXiv:2206.00364}.
+
+\bibitem{aich2024}
+Aich, M., et al. (2024). Conditional diffusion models for downscaling and bias correction of Earth system model precipitation. \href{https://arxiv.org/abs/2404.14416}{arXiv:2404.14416}.
+
+\bibitem{pai2014}
+Pai, D. S., et al. (2014). Development of a new high spatial resolution (0.25\textdegree{} $\times$ 0.25\textdegree{}) long period (1901--2010) daily gridded rainfall data set over India. \emph{Mausam}, 65(1), 1--18.
+
+\bibitem{rasp2024}
+Rasp, S., et al. (2024). WeatherBench 2: A benchmark for the next generation of data-driven global weather models. \emph{Journal of Advances in Modeling Earth Systems}, 16. \href{https://arxiv.org/abs/2308.15560}{arXiv:2308.15560}.
+
+\bibitem{carver2023}
+Carver, R. W., \& Merose, A. (2023). ARCO-ERA5: An analysis-ready cloud-optimized reanalysis dataset. \emph{22nd Conference on AI for Environmental Science}, American Meteorological Society.
+
+\bibitem{ferro2014}
+Ferro, C. A. T. (2014). Fair scores for ensemble forecasts. \emph{Quarterly Journal of the Royal Meteorological Society}, 140, 1917--1923.
+
+\bibitem{fortin2014}
+Fortin, V., et al. (2014). Why should ensemble spread match the RMSE of the ensemble mean? \emph{Journal of Hydrometeorology}, 15, 1708--1713.
+
+\bibitem{roberts2008}
+Roberts, N. M., \& Lean, H. W. (2008). Scale-selective verification of rainfall accumulations from high-resolution forecasts of convective events. \emph{Monthly Weather Review}, 136, 78--97.
+
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,49 @@
+# --- Data and model artefacts (budget-managed, never committed) ---
+data/
+checkpoints/
+runs/
+outputs/
+*.pt
+*.pth
+*.ckpt
+*.zarr/
+*.npz
+*.npy
+*.grd
+*.nc
+*.log
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# --- Tooling caches ---
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+.coverage
+htmlcov/
+
+# --- Secrets / local settings ---
+.env
+.env.*
+.claude/settings.local.json
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+.claude/
+
+# --- Overleaf upload (rebuilt from docs/overleaf/) ---
+docs/overleaf/*.zip
+docs/overleaf/*.pdf

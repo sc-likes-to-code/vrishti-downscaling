@@ -1,0 +1,20 @@
+name: unet
+seed: 42
+model:
+  ctx_ch: 64
+  chans: [64, 128, 256, 256]
+  n_res: 2
+  attn_levels: [3]        # 17x17
+  dropout: 0.1
+train:
+  epochs: 100
+  batch_size: 8           # 16 peaks at 7.9 GiB and spills to system RAM (0.6 it/s); 8 = 4.8 GiB, 3.9 it/s (D012)
+  lr: 2.0e-4
+  weight_decay: 1.0e-4
+  warmup_steps: 500
+  ema_decay: 0.999
+  grad_clip: 1.0
+  bf16: true
+  eval_every: 2           # epochs
+  patience: 20            # epochs without val RMSE improvement before stopping
+  max_minutes: 300        # safety stop; the run is resumable

@@ -1,0 +1,21 @@
+# Python 3.13. Install the CUDA build of torch first (D010):
+#   pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
+# Pinned to the versions used for the reported results; requirements-lock.txt has every transitive version.
+numpy==2.5.5
+xarray==2026.12.0
+zarr==3.4.2
+gcsfs==2026.10.1
+dask==2026.11.0
+imdlib==0.4.0
+scipy==1.18.1
+pandas==3.1.2
+matplotlib==3.11.2
+netCDF4==1.7.5.1.post1
+PyYAML==6.0.4
+gradio==6.33.0
+# dev
+pytest==9.2.0
+ruff==0.17.6
+nbformat==5.11.1
+nbconvert==7.17.2
+ipykernel==7.4.0

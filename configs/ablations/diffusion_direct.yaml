@@ -1,0 +1,4 @@
+base: configs/ablations/diffusion_base.yaml
+name: diffusion_direct
+ablation:
+  direct: true

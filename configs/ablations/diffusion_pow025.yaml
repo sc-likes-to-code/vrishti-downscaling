@@ -1,0 +1,3 @@
+base: configs/ablations/diffusion_base.yaml
+name: diffusion_pow025
+unet_checkpoint: checkpoints/unet_pow025/best_ema_fp16.pt

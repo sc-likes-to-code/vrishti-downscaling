@@ -1,0 +1,6 @@
+# Shared by the diffusion ablations (D018): the main run's model and LR schedule (60k-step cosine), evaluated
+# on the same 5k-step grid, capped at 20k steps with patience 2 (the main run peaked at 5k and stopped at 25k).
+base: configs/diffusion.yaml
+train:
+  max_steps: 20000
+  patience_evals: 2

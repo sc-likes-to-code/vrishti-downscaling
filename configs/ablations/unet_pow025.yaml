@@ -1,0 +1,4 @@
+base: configs/unet.yaml
+name: unet_pow025
+ablation:
+  target_power: 0.25

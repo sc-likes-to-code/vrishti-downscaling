@@ -1,0 +1,4 @@
+base: configs/unet.yaml
+name: unet_noflux
+ablation:
+  drop_vars: [integrated_vapor_transport, total_column_water]

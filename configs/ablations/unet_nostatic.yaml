@@ -1,0 +1,4 @@
+base: configs/unet.yaml
+name: unet_nostatic
+ablation:
+  no_static: true

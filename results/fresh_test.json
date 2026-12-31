@@ -1,0 +1,43 @@
+{
+  "model": "diffusion_pow025",
+  "good_enough": true,
+  "sampling_steps": 12,
+  "targets": {
+    "diffusion": [
+      true,
+      false,
+      true,
+      true
+    ],
+    "diffusion_pow025": [
+      true,
+      true,
+      true,
+      true
+    ],
+    "diffusion_steps12": [
+      true,
+      true,
+      true,
+      true
+    ],
+    "diffusion_pow025_steps12": [
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "crps_difference": {
+    "mean": -0.06699984402604442,
+    "ci95": [
+      -0.07982173990356466,
+      -0.05781740817378779
+    ],
+    "by_year": [
+      -0.058,
+      -0.085,
+      -0.058
+    ]
+  }
+}
